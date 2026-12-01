@@ -210,4 +210,4 @@ def get_posterior_R_and_alpha(result_dir: Path):
             alpha_draws = np.exp(alpha_draws)
         ALPHA = alpha_draws.mean(axis=(0, 1))
 
-    return R, ALPHA
+    return jnp.asarray(R), jnp.asarray(ALPHA)

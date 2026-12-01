@@ -59,7 +59,7 @@ args = parser.parse_args()
 RESULTS_ROOT = args.root.expanduser().resolve() / "results"
 
 # DATASET
-DATASET = get_data("files/cleaned_trace.csv", n_bonds=5)
+DATASET = get_data("files/cleaned_trace.csv") # , n_bonds=5)
 
 if args.posterior_results is not None:
     result_dir = args.posterior_results.expanduser().resolve()
@@ -106,7 +106,6 @@ Configuration
     - saved paths:       {CONFIG.saved_paths if CONFIG.saved_paths is not None else "all"}
 ========================
 """)
-
 
 def experiment():
 

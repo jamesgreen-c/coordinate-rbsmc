@@ -38,8 +38,7 @@ def run_experiment(script, arguments):
 
 def main():
     arguments = sys.argv[1:]
-    if any(arg == "--posterior-results" or arg.startswith("--posterior-results=")
-           for arg in arguments):
+    if any(arg == "--posterior-results" or arg.startswith("--posterior-results=") for arg in arguments):
         raise SystemExit("wrap.py supplies --posterior-results automatically; omit it.")
     script = Path(__file__).resolve().with_name("experiment.py")
     if any(arg in ("-h", "--help") for arg in arguments):
