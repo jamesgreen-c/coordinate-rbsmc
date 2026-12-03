@@ -98,7 +98,10 @@ class ParticleGibbs:
         )
         return energy, new_params, state, aux
 
-    def run(self, data, dts: Array, hyperparams: dict):
+    def run(
+            self, data, dts: Array, hyperparams: dict, *,
+            pbar_position: int = 0, pbar_desc: str | None = None,
+        ):
         """
         Runs Bayesian Inference.
 
@@ -109,6 +112,8 @@ class ParticleGibbs:
                           - *D is the arbitrary observation dimension
         dts:          The set of time-differentials between each observation time
         hyperparams:  Fixed / initial parameters required for prior initialisation
+        pbar_position: Terminal row reserved for this chain's progress bar.
+        pbar_desc:     Label displayed alongside the progress bar.
         """
         data_leaf = tree_util.tree_leaves(data)[0]
         T = data_leaf.shape[0]
@@ -132,33 +137,40 @@ class ParticleGibbs:
         self._allocate_hist(state, self.params, T)
 
         # run
-        pbar = tqdm(range(total))
-        for itr in pbar:
-            key, subkey = jr.split(key)
+        with tqdm(
+            range(total),
+            desc=pbar_desc,
+            position=pbar_position,
+            leave=True,
+            dynamic_ncols=True,
+            mininterval=0.5,
+        ) as pbar:
+            for itr in pbar:
+                key, subkey = jr.split(key)
 
-            energy, self.params, state, aux = train_step(subkey, self.params, state, dts, data)
-            jax.block_until_ready((self.params, state))
+                energy, self.params, state, aux = train_step(subkey, self.params, state, dts, data)
+                jax.block_until_ready((self.params, state))
 
-            # early stop under NaNs
-            for name, value in self.params.items():
-                if np.isnan(np.asarray(value)).any():
-                    message = f"NaN detected in parameter '{name}' at iteration {itr + 1}; stopping."
-                    pbar.write(message)
-                    raise FloatingPointError(message)
+                # early stop under NaNs
+                for name, value in self.params.items():
+                    if np.isnan(np.asarray(value)).any():
+                        message = f"NaN detected in parameter '{name}' at iteration {itr + 1}; stopping."
+                        pbar.write(message)
+                        raise FloatingPointError(message)
 
-            # tracking
-            energy_float = float(energy)
-            self.energies[itr] = energy_float
-            if self.config.debug:
-                pbar.set_postfix(loss=f"{energy_float:.3f}")  
+                # tracking
+                energy_float = float(energy)
+                self.energies[itr] = energy_float
+                if self.config.debug:
+                    pbar.set_postfix(loss=f"{energy_float:.3f}")  
 
-            self.elapsed_times[itr + 1] = float(pbar.format_dict["elapsed"])
-            replacement_rates = self._calculate_replacement_rate(aux["replaced"])
+                self.elapsed_times[itr + 1] = float(pbar.format_dict["elapsed"])
+                replacement_rates = self._calculate_replacement_rate(aux["replaced"])
 
-            # store a thinned array for memory constraints
-            if itr % self.thin == 0:
-                store_idx = itr // self.thin
-                self._store_iteration(store_idx, state, self.params, replacement_rates)
+                # store a thinned array for memory constraints
+                if itr % self.thin == 0:
+                    store_idx = itr // self.thin
+                    self._store_iteration(store_idx, state, self.params, replacement_rates)
 
         self._finalise_reference_hist()
 

@@ -1,152 +1,188 @@
+"""Run independent Particle Gibbs chains in spawned CPU processes.
+
+Requires the accompanying training.py, which adds pbar_position/pbar_desc
+keyword arguments to ParticleGibbs.run(). All JAX/project imports stay inside
+functions so workers can set CPU affinity before JAX initialises its pools.
+"""
+
 import argparse
-import numpy as np
-import jax
-jax.config.update('jax_enable_x64', True)
-
-from jax import tree_util
-
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import asdict, replace
+import multiprocessing as mp
+import os
 from pathlib import Path
 
-from rbsmc.utils.common import force_move
-from rbsmc.utils.resamplings import killing
-from rbsmc.smc import SMC
-from rbsmc.bayesian.training import ParticleGibbs, Config
-from rbsmc.bayesian.gibbs import Gibbs
 
-from experiments.trace.data import get_data
-from experiments.trace.dataset import get_posterior_R_and_alpha
-from experiments.kernels import KernelType
-from experiments.gibbs import make_blocks
-
-
-parser = argparse.ArgumentParser()
-
-parser.add_argument("--M", dest="M", type=int, default=1)   # number of chains
-parser.add_argument("--N", dest="N", type=int, default=31)  # total number of particles is N + 1
-
-parser.add_argument("--kernel", type=int, default=1)
-parser.add_argument("--backward-mode", choices=("ancestral", "ffbsi", "reduced"), default=None)
-parser.add_argument("--backward", action='store_true')
-parser.add_argument('--no-backward', dest='backward', action='store_false')
-parser.set_defaults(backward=True)
-
-parser.add_argument("--burnin", type=int, default=500)
-parser.add_argument("--samples", dest="samples", type=int, default=500)
-parser.add_argument("--thin", type=int, default=1)
-parser.add_argument("--saved-paths", type=int, default=None)
-parser.add_argument("--theta-repeat", type=int, default=5)
-
-parser.add_argument("--seed", dest="seed", type=int, default=1234)
-
-parser.add_argument("--debug", action='store_true')
-parser.add_argument('--no-debug', dest='debug', action='store_false')
-parser.set_defaults(debug=False)
-
-parser.add_argument("--root", type=Path, default=Path.cwd())
-
-parser.add_argument(
-    "--posterior-results",
-    type=Path,
-    default=None,
-    help="Results directory containing data.npz from which to load posterior R and alpha.",
-)
-
-args = parser.parse_args()
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--M", type=int, default=1, help="Number of chains.")
+    parser.add_argument(
+        "--workers", type=int, default=None,
+        help="Maximum simultaneous chains (default: min(M, available CPUs)).",
+    )
+    parser.add_argument("--N", type=int, default=31)
+    parser.add_argument("--kernel", type=int, default=1)
+    parser.add_argument("--backward-mode", choices=("ancestral", "ffbsi", "reduced"), default=None)
+    parser.add_argument("--backward", action="store_true")
+    parser.add_argument("--no-backward", dest="backward", action="store_false")
+    parser.set_defaults(backward=True)
+    parser.add_argument("--burnin", type=int, default=500)
+    parser.add_argument("--samples", type=int, default=500)
+    parser.add_argument("--thin", type=int, default=1)
+    parser.add_argument("--saved-paths", type=int, default=None)
+    parser.add_argument("--theta-repeat", type=int, default=5)
+    parser.add_argument("--seed", type=int, default=1234)
+    parser.add_argument("--debug", action="store_true")
+    parser.add_argument("--no-debug", dest="debug", action="store_false")
+    parser.set_defaults(debug=False)
+    parser.add_argument("--root", type=Path, default=Path.cwd())
+    parser.add_argument(
+        "--posterior-results", type=Path, default=None,
+        help="Results directory containing data.npz from which to load posterior R and alpha.",
+    )
+    args = parser.parse_args()
+    if args.M < 1:
+        parser.error("--M must be positive.")
+    if args.workers is not None and args.workers < 1:
+        parser.error("--workers must be positive.")
+    return args
 
 
-# RESULTS DIR
-RESULTS_ROOT = args.root.expanduser().resolve() / "results"
-
-# DATASET
-DATASET = get_data("files/cleaned_trace.csv") # , n_bonds=5)
-
-if args.posterior_results is not None:
-    result_dir = args.posterior_results.expanduser().resolve()
-    R, ALPHA = get_posterior_R_and_alpha(result_dir)
-    init_params = {"R": R, "alpha": ALPHA}
-    print(init_params)
-else:
-    init_params = {}
+def _available_cpus():
+    if hasattr(os, "sched_getaffinity"):
+        return sorted(os.sched_getaffinity(0))
+    return list(range(os.cpu_count() or 1))
 
 
-# SMC CONFIG
-kernel = KernelType(args.kernel).kernel_maker(N=args.N, D=DATASET.D, dts=DATASET.dts)
+def _init_worker(output_lock, worker_counter, cpu_groups):
+    """Initialise each spawned process before it imports NumPy or JAX."""
+    with worker_counter.get_lock():
+        index = worker_counter.value
+        worker_counter.value += 1
+    cpus = cpu_groups[index % len(cpu_groups)]
+    if hasattr(os, "sched_setaffinity"):
+        os.sched_setaffinity(0, cpus)
 
-BACKWARD_MODE = args.backward_mode or ("ffbsi" if args.backward else "ancestral")
-if BACKWARD_MODE == "reduced" and kernel.name != "RB_CSMC":
-    parser.error("--backward-mode=reduced is available only for the RB_CSMC kernel.")
+    os.environ["JAX_PLATFORMS"] = "cpu"
+    for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        os.environ[name] = str(len(cpus))
 
-kwargs = dict(resampling_func=killing, ancestor_move_func=force_move)
-if kernel.name == "RB_CSMC":
-    kwargs["backward_mode"] = BACKWARD_MODE
-else:
-    kwargs["backward"] = BACKWARD_MODE == "ffbsi"
+    from tqdm import tqdm
+    tqdm.set_lock(output_lock)
 
-KERNEL = SMC(fk=kernel, conditional=True, kwargs=kwargs)
 
-# INFERENCE CONFIG
-CONFIG = Config(
-    samples=args.samples,
-    burnin=args.burnin,
-    theta_steps=args.theta_repeat,
-    seed=args.seed,
-    thin=args.thin,
-    saved_paths=args.saved_paths,
-)
+def _setup(args):
+    import jax
+    jax.config.update("jax_enable_x64", True)
 
-print(f"""
-========================
-Configuration
-    - total trades:      {DATASET.data[0].shape[0]}
-    - total bonds:       {DATASET.D}
-    - kernel:            {kernel.name}
-    - backward mode:     {BACKWARD_MODE}
-    - thin:              {CONFIG.thin}
-    - saved paths:       {CONFIG.saved_paths if CONFIG.saved_paths is not None else "all"}
-========================
-""")
+    from rbsmc.utils.common import force_move
+    from rbsmc.utils.resamplings import killing
+    from rbsmc.smc import SMC
+    from rbsmc.bayesian.training import Config
+    from experiments.trace.data import get_data
+    from experiments.trace.dataset import get_posterior_R_and_alpha
+    from experiments.kernels import KernelType
 
-def experiment():
+    dataset = get_data("files/cleaned_trace.csv", n_bonds=3)
+    if args.posterior_results is not None:
+        R, alpha = get_posterior_R_and_alpha(args.posterior_results.expanduser().resolve())
+        init_params = {"R": R, "alpha": alpha}
+    else:
+        init_params = {}
 
-    # gibbs config
-    BLOCKS = make_blocks(D=DATASET.D, full_inference=True, ralpha=args.posterior_results is None)
-    GIBBS = Gibbs(blocks=BLOCKS)
+    kernel = KernelType(args.kernel).kernel_maker(N=args.N, D=dataset.D, dts=dataset.dts)
+    backward_mode = args.backward_mode or ("ffbsi" if args.backward else "ancestral")
+    if backward_mode == "reduced" and kernel.name != "RB_CSMC":
+        raise ValueError("--backward-mode=reduced is available only for the RB_CSMC kernel.")
 
-    references = []
-    params = []
-    replacement_rates = []
-    run_times = []
-    sampling_times = []
+    kwargs = dict(resampling_func=killing, ancestor_move_func=force_move)
+    if kernel.name == "RB_CSMC":
+        kwargs["backward_mode"] = backward_mode
+    else:
+        kwargs["backward"] = backward_mode == "ffbsi"
 
-    for m in range(args.M):
+    smc = SMC(fk=kernel, conditional=True, kwargs=kwargs)
+    config = Config(
+        samples=args.samples, burnin=args.burnin, theta_steps=args.theta_repeat,
+        seed=args.seed, thin=args.thin, saved_paths=args.saved_paths,
+        debug=args.debug,
+    )
+    return dataset, init_params, kernel.name, backward_mode, smc, config
 
-        # distinct sampler seed for each chain
-        config_m = replace(CONFIG, seed=CONFIG.seed + m)
-        SAMPLER = ParticleGibbs(smc=KERNEL, gibbs=GIBBS, config=config_m)
 
-        references_m, params_m, replacement_rates_m, run_times_m = SAMPLER.run(
-            DATASET.data, 
-            DATASET.dts, 
-            init_params
-            # {"R": R, "alpha": ALPHA}        # fix R and alpha
-        )
-        
-        references.append(tree_util.tree_map(np.asarray, references_m))
-        params.append(tree_util.tree_map(np.asarray, params_m))
-        replacement_rates.append(np.asarray(replacement_rates_m))
-        run_times.append(run_times_m[-1])
-        sampling_times.append(run_times_m[-1] - run_times_m[args.burnin])
+def _run_chain(m, args):
+    """Only small CLI arguments are sent to workers; no JAX objects are pickled."""
+    dataset, init_params, _, _, smc, config = _setup(args)
 
-    # every array has a leading chain dimension, including when M=1
+    import numpy as np
+    from jax import tree_util
+    from rbsmc.bayesian.training import ParticleGibbs
+    from rbsmc.bayesian.gibbs import Gibbs
+    from experiments.gibbs import make_blocks
+
+    blocks = make_blocks(D=dataset.D, full_inference=True, ralpha=args.posterior_results is None)
+    sampler = ParticleGibbs(
+        smc=smc, gibbs=Gibbs(blocks=blocks), config=replace(config, seed=config.seed + m),
+    )
+    references, params, rates, times = sampler.run(
+        dataset.data, dataset.dts, init_params,
+        pbar_position=m, pbar_desc=f"Chain {m + 1}/{args.M} (seed {config.seed + m})",
+    )
+    # Transfer host arrays, preserving the concrete reference NamedTuple.
+    return (
+        tree_util.tree_map(np.asarray, references),
+        tree_util.tree_map(np.asarray, params),
+        np.asarray(rates),
+        float(times[-1]),
+        float(times[-1] - times[args.burnin]),
+    )
+
+
+def experiment(args, workers, cpu_groups):
+    import numpy as np
+    from jax import tree_util
+    from tqdm import tqdm
+
+    context = mp.get_context("spawn")
+    output_lock = context.RLock()
+    worker_counter = context.Value("i", 0)
+    tqdm.set_lock(output_lock)
+    results = [None] * args.M
+
+    # Reserve the rows up front so labels remain stable even with queued chains.
+    import sys
+    sys.stderr.write("\n" * args.M + f"\033[{args.M}A")
+    sys.stderr.flush()
+    try:
+        with ProcessPoolExecutor(
+            max_workers=workers, mp_context=context,
+            initializer=_init_worker,
+            initargs=(output_lock, worker_counter, cpu_groups),
+        ) as pool:
+            futures = {pool.submit(_run_chain, m, args): m for m in range(args.M)}
+            for future in as_completed(futures):
+                m = futures[future]
+                try:
+                    results[m] = future.result()
+                except Exception as exc:
+                    for pending in futures:
+                        pending.cancel()
+                    raise RuntimeError(f"Chain {m + 1} failed (seed {args.seed + m}).") from exc
+    finally:
+        # Worker bars close at their own rows; put subsequent output below them.
+        sys.stderr.write("\n" * args.M)
+        sys.stderr.flush()
+
+    # Explicit chain indexing above preserves the old order regardless of finish order.
+    references, params, rates, run_times, sampling_times = zip(*results)
     references = tree_util.tree_map(lambda *xs: np.stack(xs, axis=0), *references)
     params = tree_util.tree_map(lambda *xs: np.stack(xs, axis=0), *params)
-    replacement_rates = np.stack(replacement_rates, axis=0)
-    return references, params, replacement_rates, run_times, sampling_times
+    return references, params, np.stack(rates, axis=0), list(run_times), list(sampling_times)
 
 
 def _pack_object(value):
     """Store a structured Python value as one NPZ object without coercing it."""
+    import numpy as np
     packed = np.empty((), dtype=object)
     packed[()] = value
     return packed
@@ -157,34 +193,57 @@ def _serialise_reference(reference_history):
     return {"type": type(reference_history).__name__, **reference_history._asdict()}
 
 
-if __name__ == "__main__":
+def main():
+    import numpy as np
 
-    references, params, replacement_rates, run_times, sampling_times = experiment()
+    args = parse_args()
+    os.environ["JAX_PLATFORMS"] = "cpu"
+    
+    cpus = _available_cpus()
+    workers = min(args.M, args.workers or len(cpus), len(cpus))
+    cpu_groups = [cpus[i::workers] for i in range(workers)]
+    dataset, init_params, kernel_name, backward_mode, _, config = _setup(args)
 
-    # save results
-    RESULTS_ROOT.mkdir(parents=True, exist_ok=True)
+    if init_params:
+        print(init_params)
+
+    print(f"""
+========================
+Configuration
+    - total trades:      {dataset.data[0].shape[0]}
+    - total bonds:       {dataset.D}
+    - kernel:            {kernel_name}
+    - backward mode:     {backward_mode}
+    - thin:              {config.thin}
+    - saved paths:       {config.saved_paths if config.saved_paths is not None else "all"}
+    - chains:            {args.M}
+    - parallel workers:  {workers}
+    - CPUs per worker:   {[len(group) for group in cpu_groups]}
+========================
+""", flush=True)
+
+    references, params, replacement_rates, run_times, sampling_times = experiment(args, workers, cpu_groups)
 
     observation_mode = "fixed" if args.posterior_results is not None else "infer"
     experiment_name = (
-        f"{kernel.name},N={args.N},s={args.samples},b={args.burnin},"
-        f"seed={args.seed},backward={BACKWARD_MODE},Ralpha={observation_mode}"
+        f"{kernel_name},N={args.N},s={args.samples},b={args.burnin},"
+        f"seed={args.seed},backward={backward_mode},Ralpha={observation_mode}"
     )
-
-    DIRPATH = RESULTS_ROOT / experiment_name
-    DIRPATH.mkdir(parents=True, exist_ok=True)
-    DATAPATH = DIRPATH / "data.npz"
-
+    dirpath = args.root.expanduser().resolve() / "results" / experiment_name
+    dirpath.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(
-        DATAPATH,
+        dirpath / "data.npz",
         references=_pack_object(_serialise_reference(references)),
         params=params,
         replacement_rates=replacement_rates,
-        dataset=DATASET,
-        # standardisation_means=SCALED_DATASET.means,
-        # standardisation_scales=SCALED_DATASET.stds,
-        config=_pack_object(asdict(CONFIG)),
+        dataset=dataset,
+        config=_pack_object(asdict(config)),
         run_seconds=run_times,
-        sampling_seconds=sampling_times
+        sampling_seconds=sampling_times,
     )
+    print(f"Saved results to: {dirpath}", flush=True)
 
-    print(f"Saved results to: {DIRPATH}", flush=True)
+
+if __name__ == "__main__":
+    mp.freeze_support()
+    main()

@@ -21,7 +21,7 @@ def run_experiment(script, arguments):
     command = [sys.executable, "-u", str(script), *arguments]
     result_dir = None
     with subprocess.Popen(
-        command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        command, stdout=subprocess.PIPE, # stderr=subprocess.STDOUT,
         text=True, bufsize=1,
     ) as process:
         for line in process.stdout:
