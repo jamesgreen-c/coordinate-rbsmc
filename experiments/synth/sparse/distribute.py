@@ -11,11 +11,11 @@ from rbsmc.utils.printing import ctext
 parser = argparse.ArgumentParser()
 parser.add_argument("--i", dest="i", type=int, default=-1)
 parser.add_argument("--seed", dest="seed", type=int, default=1234)
-parser.add_argument("--N", dest="N", type=int, default=31)
+parser.add_argument("--N", dest="N", type=int, default=128)
 parser.add_argument("--M", dest="M", type=int, default=3)
-parser.add_argument("--burnin", dest="burnin", type=int, default=1000)
-parser.add_argument("--samples", dest="samples", type=int, default=500)
-parser.add_argument("--theta-repeat", type=int, default=25)
+parser.add_argument("--burnin", dest="burnin", type=int, default=18000)
+parser.add_argument("--samples", dest="samples", type=int, default=2000)
+parser.add_argument("--theta-repeat", type=int, default=30)
 parser.add_argument("--phi", dest="phi", type=float, default=0.1)
 parser.add_argument("--analysis", action="store_true")
 parser.add_argument("--full-inference", action="store_true")
@@ -71,7 +71,7 @@ def run_command(command):
     subprocess.run(command, check=True)
 
 
-DS = (3, 10, 15, 20, 50)
+DS = (3, 10, 15, 20, 25, 30, 35, 40, 45, 50)
 TS = (711,)
 KERNELS = (0, 1, 2)
 
@@ -94,8 +94,10 @@ for j in indices:
         "--T", str(T),
         "--steps", str(steps),
         "--N", str(args.N),
+        "--M", str(args.M),
         "--samples", str(args.samples),
         "--burnin", str(args.burnin),
+        "--theta-repeat", str(args.theta_repeat),
         "--phi", str(args.phi),
         "--seed", str(args.seed),
         "--backward-mode", BACKWARD_MODES[kernel],
@@ -119,8 +121,6 @@ for j in indices:
             sys.executable,
             str(SHARED_ROOT / "experiment.py"),
             "--kernel", str(kernel),
-            "--M", str(args.M),
-            "--theta-repeat", str(args.theta_repeat),
             *common_args,
         ]
         run_command(command)

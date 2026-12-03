@@ -26,7 +26,7 @@ from experiments.gibbs import make_blocks
 
 parser = argparse.ArgumentParser()
 
-parser.add_argument("--M", dest="M", type=int, default=1)  # number of chains
+parser.add_argument("--M", dest="M", type=int, default=1)   # number of chains
 parser.add_argument("--N", dest="N", type=int, default=31)  # total number of particles is N + 1
 parser.add_argument("--T", dest="T", type=int, default=500)
 parser.add_argument("--D", dest="D", type=int, default=1)
@@ -92,7 +92,6 @@ KERNEL = SMC(
     kwargs=kwargs
 )
 
-
 # INFERENCE CONFIG
 CONFIG = Config(
     samples=args.samples,
@@ -117,7 +116,6 @@ Configuration
     - saved paths:       {CONFIG.saved_paths if CONFIG.saved_paths is not None else "all"}
 ========================
 """)
-
 
 
 def one_experiment(key: PRNGKey):
