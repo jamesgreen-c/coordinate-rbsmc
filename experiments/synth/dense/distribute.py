@@ -13,6 +13,7 @@ parser.add_argument("--i", dest="i", type=int, default=-1)
 parser.add_argument("--seed", dest="seed", type=int, default=1234)
 parser.add_argument("--N", dest="N", type=int, default=31)
 parser.add_argument("--M", dest="M", type=int, default=3)
+parser.add_argument("--workers", type=int, default=None)
 parser.add_argument("--burnin", dest="burnin", type=int, default=1000)
 parser.add_argument("--samples", dest="samples", type=int, default=500)
 parser.add_argument("--theta-repeat", type=int, default=5)
@@ -49,7 +50,8 @@ def results_exist(*, D, T, steps, args, kernel, thin, saved_paths) -> bool:
     if kernel not in KERNEL_NAMES:
         raise ValueError("Invalid kernel int provided: must be in [0, 1, 2]")
 
-    experiment_name = "kernel={},D={},T={},steps={},N={},samples={},burnin={},seed={},backward={}"
+    experiment_name = "{},D={},T={},steps={},N={},s={},b={},seed={},backward={}"
+    # experiment_name = "kernel={},D={},T={},steps={},N={},samples={},burnin={},seed={},backward={}"
     experiment_name = experiment_name.format(
         KERNEL_NAMES[kernel],
         D,
@@ -106,6 +108,8 @@ for j in indices:
     if saved_paths is not None:
         common_args.extend(("--saved-paths", str(saved_paths)))
 
+    
+
     if results_exist(D=D, T=T, steps=steps, args=args, kernel=kernel, thin=thin, saved_paths=saved_paths):
         print(ctext(
             f"Skipping (already run): kernel={KERNEL_NAMES[kernel]}, "
@@ -123,6 +127,9 @@ for j in indices:
             "--theta-repeat", str(args.theta_repeat),
             *common_args,
         ]
+        if args.workers is not None:
+            command.extend(("--workers", str(args.workers)))
+        
         run_command(command)
 
     if args.analysis:

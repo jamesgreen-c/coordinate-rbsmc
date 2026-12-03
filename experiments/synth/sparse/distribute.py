@@ -13,6 +13,7 @@ parser.add_argument("--i", dest="i", type=int, default=-1)
 parser.add_argument("--seed", dest="seed", type=int, default=1234)
 parser.add_argument("--N", dest="N", type=int, default=128)
 parser.add_argument("--M", dest="M", type=int, default=3)
+parser.add_argument("--workers", type=int, default=None)
 parser.add_argument("--burnin", dest="burnin", type=int, default=18000)
 parser.add_argument("--samples", dest="samples", type=int, default=2000)
 parser.add_argument("--theta-repeat", type=int, default=30)
@@ -49,7 +50,8 @@ def results_exist(*, D, T, steps, args, kernel, thin, saved_paths) -> bool:
     if kernel not in KERNEL_NAMES:
         raise ValueError("Invalid kernel int provided: must be in [0, 1, 2]")
 
-    experiment_name = "kernel={},D={},T={},steps={},N={},samples={},burnin={},seed={},backward={}"
+    experiment_name = "{},D={},T={},steps={},N={},s={},b={},seed={},backward={}"
+    # experiment_name = "kernel={},D={},T={},steps={},N={},samples={},burnin={},seed={},backward={}"
     experiment_name = experiment_name.format(
         KERNEL_NAMES[kernel],
         D,
@@ -94,10 +96,8 @@ for j in indices:
         "--T", str(T),
         "--steps", str(steps),
         "--N", str(args.N),
-        "--M", str(args.M),
         "--samples", str(args.samples),
         "--burnin", str(args.burnin),
-        "--theta-repeat", str(args.theta_repeat),
         "--phi", str(args.phi),
         "--seed", str(args.seed),
         "--backward-mode", BACKWARD_MODES[kernel],
@@ -121,8 +121,14 @@ for j in indices:
             sys.executable,
             str(SHARED_ROOT / "experiment.py"),
             "--kernel", str(kernel),
+            "--M", str(args.M),
+            "--theta-repeat", str(args.theta_repeat),
             *common_args,
         ]
+
+        if args.workers is not None:
+            command.extend(("--workers", str(args.workers)))
+
         run_command(command)
 
     if args.analysis:
