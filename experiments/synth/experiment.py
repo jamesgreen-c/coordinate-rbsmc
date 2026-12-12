@@ -27,6 +27,8 @@ def parse_args():
     parser.add_argument("--samples", dest="samples", type=int, default=500)
     parser.add_argument("--thin", type=int, default=1)
     parser.add_argument("--saved-paths", type=int, default=None)
+    parser.add_argument("--eta-trace-bonds", type=int, nargs="+",
+                        help="One to three zero-based bond indices in plot order (default: first three available).")
     parser.add_argument("--phi", type=float, default=0.1)
     parser.add_argument("--seed", dest="seed", type=int, default=1234)
 
@@ -50,6 +52,11 @@ def parse_args():
     parser.add_argument("--workers", type=int, default=None,
                         help="Maximum simultaneous chains (default: min(M, available CPUs)).")
     args = parser.parse_args()
+    bonds = args.eta_trace_bonds
+    if bonds is not None and (len(bonds) > 3 or len(set(bonds)) != len(bonds) or min(bonds) < 0):
+        parser.error("--eta-trace-bonds requires one to three distinct non-negative indices.")
+    if bonds is not None and max(bonds) >= args.D:
+        parser.error(f"--eta-trace-bonds indices must be below {args.D}.")
     if args.M < 1:
         parser.error("--M must be positive.")
     if args.workers is not None and args.workers < 1:
@@ -126,6 +133,7 @@ def _run_chain(m, args):
     sampler, config, _, _ = _build_sampler(args, dts, m)
     references, params, rates, times = sampler.run(
         data, dts, init_params,
+        eta_trace_bonds=args.eta_trace_bonds or list(range(min(3, args.D))),
         pbar_position=m, pbar_desc=f"Chain {m + 1}/{args.M} (seed {config.seed + m})",
     )
     return (
@@ -134,6 +142,7 @@ def _run_chain(m, args):
         np.asarray(rates),
         float(times[-1]),
         float(times[-1] - times[args.burnin]),
+        sampler.eta_trace,
     )
 
 
@@ -173,10 +182,11 @@ def experiment(args, workers, cpu_groups, chain_inputs):
         sys.stderr.flush()
 
     # Explicit chain indexing above preserves the old order regardless of finish order.
-    references, params, rates, run_times, sampling_times = zip(*results)
+    references, params, rates, run_times, sampling_times, eta_traces = zip(*results)
     references = tree_util.tree_map(lambda *xs: np.stack(xs, axis=0), *references)
     params = tree_util.tree_map(lambda *xs: np.stack(xs, axis=0), *params)
-    return references, params, np.stack(rates, axis=0), list(run_times), list(sampling_times)
+    eta_trace = {**eta_traces[0], "values": np.stack([trace["values"] for trace in eta_traces])}
+    return references, params, np.stack(rates, axis=0), list(run_times), list(sampling_times), eta_trace
 
 
 def _pack_object(value):
@@ -232,7 +242,7 @@ Configuration
 ========================
 """, flush=True)
 
-    references, params, replacement_rates, run_times, sampling_times = experiment(
+    references, params, replacement_rates, run_times, sampling_times, eta_trace = experiment(
         args, workers, cpu_groups, chain_inputs,
     )
     experiment_name = (
@@ -244,6 +254,7 @@ Configuration
     np.savez_compressed(
         dirpath / "data.npz",
         references=_pack_object(_serialise_reference(references)),
+        eta_trace=_pack_object(eta_trace),
         params=params,
         replacement_rates=replacement_rates,
         dataset=dataset,

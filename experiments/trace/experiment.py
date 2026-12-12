@@ -30,6 +30,8 @@ def parse_args():
     parser.add_argument("--samples", type=int, default=500)
     parser.add_argument("--thin", type=int, default=1)
     parser.add_argument("--saved-paths", type=int, default=None)
+    parser.add_argument("--eta-trace-bonds", type=int, nargs="+",
+                        help="One to three zero-based bond indices in plot order (default: first three available).")
     parser.add_argument("--theta-repeat", type=int, default=5)
     parser.add_argument("--seed", type=int, default=1234)
     parser.add_argument("--debug", action="store_true")
@@ -41,6 +43,9 @@ def parse_args():
         help="Results directory containing data.npz from which to load posterior R and alpha.",
     )
     args = parser.parse_args()
+    bonds = args.eta_trace_bonds
+    if bonds is not None and (len(bonds) > 3 or len(set(bonds)) != len(bonds) or min(bonds) < 0):
+        parser.error("--eta-trace-bonds requires one to three distinct non-negative indices.")
     if args.M < 1:
         parser.error("--M must be positive.")
     if args.workers is not None and args.workers < 1:
@@ -83,7 +88,9 @@ def _setup(args):
     from experiments.trace.dataset import get_posterior_R_and_alpha
     from experiments.kernels import KernelType
 
-    dataset = get_data("files/cleaned_trace.csv", n_bonds=3)
+    dataset = get_data("files/cleaned_trace.csv", n_bonds=10)
+    if args.eta_trace_bonds is not None and max(args.eta_trace_bonds) >= dataset.D:
+        raise ValueError(f"--eta-trace-bonds indices must be below {dataset.D}.")
     if args.posterior_results is not None:
         R, alpha = get_posterior_R_and_alpha(args.posterior_results.expanduser().resolve())
         init_params = {"R": R, "alpha": alpha}
@@ -126,6 +133,7 @@ def _run_chain(m, args):
     )
     references, params, rates, times = sampler.run(
         dataset.data, dataset.dts, init_params,
+        eta_trace_bonds=args.eta_trace_bonds or list(range(min(3, dataset.D))),
         pbar_position=m, pbar_desc=f"Chain {m + 1}/{args.M} (seed {config.seed + m})",
     )
     # Transfer host arrays, preserving the concrete reference NamedTuple.
@@ -135,6 +143,7 @@ def _run_chain(m, args):
         np.asarray(rates),
         float(times[-1]),
         float(times[-1] - times[args.burnin]),
+        sampler.eta_trace,
     )
 
 
@@ -174,10 +183,11 @@ def experiment(args, workers, cpu_groups):
         sys.stderr.flush()
 
     # Explicit chain indexing above preserves the old order regardless of finish order.
-    references, params, rates, run_times, sampling_times = zip(*results)
+    references, params, rates, run_times, sampling_times, eta_traces = zip(*results)
     references = tree_util.tree_map(lambda *xs: np.stack(xs, axis=0), *references)
     params = tree_util.tree_map(lambda *xs: np.stack(xs, axis=0), *params)
-    return references, params, np.stack(rates, axis=0), list(run_times), list(sampling_times)
+    eta_trace = {**eta_traces[0], "values": np.stack([trace["values"] for trace in eta_traces])}
+    return references, params, np.stack(rates, axis=0), list(run_times), list(sampling_times), eta_trace
 
 
 def _pack_object(value):
@@ -222,7 +232,7 @@ Configuration
 ========================
 """, flush=True)
 
-    references, params, replacement_rates, run_times, sampling_times = experiment(args, workers, cpu_groups)
+    references, params, replacement_rates, run_times, sampling_times, eta_trace = experiment(args, workers, cpu_groups)
 
     observation_mode = "fixed" if args.posterior_results is not None else "infer"
     experiment_name = (
@@ -234,6 +244,7 @@ Configuration
     np.savez_compressed(
         dirpath / "data.npz",
         references=_pack_object(_serialise_reference(references)),
+        eta_trace=_pack_object(eta_trace),
         params=params,
         replacement_rates=replacement_rates,
         dataset=dataset,

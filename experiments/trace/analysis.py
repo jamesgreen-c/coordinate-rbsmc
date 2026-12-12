@@ -122,15 +122,16 @@ def print_selected_pcs_table(posterior_pcs, labels):
     bond_indices = {label: index for index, label in enumerate(labels)}
     groups = (
         ("Within-issuer relationships", (
-            ("AAPL5584914", "AAPL5584758"),
-            ("F6275376", "F6336415"),
-            ("XOM4218990", "XOM4871940"),
-            ("VZ6231141", "VZ6231139"),
             ("CVX6147547", "CVX6147324"),
+            ("XOM4218990", "XOM4871940"),
+            ("F6275376", "F6336415"),
+            ("NVDA5203204", "NVDA5203205"),
+            ("VZ6231141", "VZ6231139"),
         )),
         ("Cross-issuer relationships", (
             ("AAPL5584758", "VZ6231139"),
-            ("BAC3673351", "XOM3673170"),
+            ("BAC3742545", "DAL4622961"),
+            ("NVDA5203204", "F5885604"),
         )),
     )
     missing = sorted({

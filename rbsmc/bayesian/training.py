@@ -101,6 +101,7 @@ class ParticleGibbs:
     def run(
             self, data, dts: Array, hyperparams: dict, *,
             pbar_position: int = 0, pbar_desc: str | None = None,
+            eta_trace_bonds: list[int] | None = None,
         ):
         """
         Runs Bayesian Inference.
@@ -114,6 +115,7 @@ class ParticleGibbs:
         hyperparams:  Fixed / initial parameters required for prior initialisation
         pbar_position: Terminal row reserved for this chain's progress bar.
         pbar_desc:     Label displayed alongside the progress bar.
+        eta_trace_bonds: Ordered zero-based bond indices to track, up to three.
         """
         data_leaf = tree_util.tree_leaves(data)[0]
         T = data_leaf.shape[0]
@@ -135,6 +137,32 @@ class ParticleGibbs:
         self.energies = np.empty(total, dtype=np.float32)
         self.elapsed_times = np.zeros(total + 1, dtype=np.float64)
         self._allocate_hist(state, self.params, T)
+        self.eta_trace = None
+        if eta_trace_bonds is not None:
+            bond_indices = np.asarray(eta_trace_bonds)
+            dimension = state.trajectory[1].shape[-1]
+            if (
+                bond_indices.ndim != 1 or not 1 <= bond_indices.size <= 3
+                or bond_indices.dtype.kind not in "iu"
+                or np.unique(bond_indices).size != bond_indices.size
+                or np.any((bond_indices < 0) | (bond_indices >= dimension))
+            ):
+                raise ValueError(f"Select one to three distinct eta trace bond indices from 0 to {dimension - 1}.")
+            steps = np.asarray(dts).reshape(-1)
+            times = np.cumsum(steps, dtype=float)
+            if steps.size == T - 1:
+                times = np.r_[0.0, times]
+            if times.size != T or not np.all(np.isfinite(times)) or np.any(steps < 0):
+                times = np.arange(T)
+            targets = times[0] + np.array([0.05, 0.50, 0.95])[:bond_indices.size] * (times[-1] - times[0])
+            time_indices = np.abs(times[:, None] - targets).argmin(axis=0)
+            iterations = np.arange(0, total, self.thin)
+            self.eta_trace = {
+                "bond_indices": bond_indices,
+                "time_indices": time_indices,
+                "iterations": iterations,
+                "values": np.empty((iterations.size, bond_indices.size), dtype=state.trajectory[1].dtype),
+            }
 
         # run
         with tqdm(
@@ -171,6 +199,9 @@ class ParticleGibbs:
                 if itr % self.thin == 0:
                     store_idx = itr // self.thin
                     self._store_iteration(store_idx, state, self.params, replacement_rates)
+                    if self.eta_trace is not None:
+                        eta = state.trajectory[1]
+                        self.eta_trace["values"][store_idx] = eta[time_indices, bond_indices]
 
         self._finalise_reference_hist()
 
