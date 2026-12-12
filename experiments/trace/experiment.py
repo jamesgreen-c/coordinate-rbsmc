@@ -88,7 +88,7 @@ def _setup(args):
     from experiments.trace.dataset import get_posterior_R_and_alpha
     from experiments.kernels import KernelType
 
-    dataset = get_data("files/cleaned_trace.csv", n_bonds=10)
+    dataset = get_data("files/cleaned_trace.csv") # , n_bonds=10)
     if args.eta_trace_bonds is not None and max(args.eta_trace_bonds) >= dataset.D:
         raise ValueError(f"--eta-trace-bonds indices must be below {dataset.D}.")
     if args.posterior_results is not None:
