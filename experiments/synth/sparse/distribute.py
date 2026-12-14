@@ -12,8 +12,8 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--i", dest="i", type=int, default=-1)
 parser.add_argument("--seed", dest="seed", type=int, default=1234)
 parser.add_argument("--N", dest="N", type=int, default=128)
-parser.add_argument("--M", dest="M", type=int, default=3)
-parser.add_argument("--workers", type=int, default=None)
+parser.add_argument("--M", dest="M", type=int, default=4)
+parser.add_argument("--workers", type=int, default=None, help="Override the default of 2 workers at D=50 and 4 otherwise.")
 parser.add_argument("--burnin", dest="burnin", type=int, default=18000)
 parser.add_argument("--samples", dest="samples", type=int, default=2000)
 parser.add_argument("--theta-repeat", type=int, default=30)
@@ -73,7 +73,7 @@ def run_command(command):
     subprocess.run(command, check=True)
 
 
-DS = (3, 10, 15, 20, 25, 30, 35, 40, 45, 50)
+DS = (5, 10, 15, 20, 30, 40, 50)
 TS = (711,)
 KERNELS = (0, 1, 2)
 
@@ -126,8 +126,10 @@ for j in indices:
             *common_args,
         ]
 
-        if args.workers is not None:
-            command.extend(("--workers", str(args.workers)))
+        workers = args.workers
+        if workers is None:
+            workers = 2 if D == 50 else 4
+        command.extend(("--workers", str(workers)))
 
         run_command(command)
 
